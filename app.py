@@ -5,27 +5,38 @@ import xml.etree.ElementTree as ET
 import zipfile
 import streamlit as st
 
-# Seiten-Einstellungen für Handy-Optik
 st.set_page_config(page_title="Mein Rezeptfinder", page_icon="🍽️")
 
-
 def odt_text_auslesen(datei_quelle):
-    """Liest den Text aus einer .odt-Datei (funktioniert mit Dateipfad und Upload)."""
+    """Liest Text aus einer .odt-Datei und erkennt, ob eine Zeile ein Listenpunkt ist."""
     with zipfile.ZipFile(datei_quelle, "r") as odt:
         xml_content = odt.read("content.xml")
 
     tree = ET.fromstring(xml_content)
+    # Eltern-Kind-Beziehungen merken, um Aufzählungspunkte (<text:list-item>) zu erkennen
+    eltern_map = {c: p for p in tree.iter() for c in p}
+
     zeilen = []
     for elem in tree.iter():
         if elem.tag.endswith("}p") or elem.tag.endswith("}h"):
             text = "".join(elem.itertext()).strip()
-            if text:
-                zeilen.append(text)
+            if not text:
+                continue
+
+            # Prüfen, ob der Absatz innerhalb eines Aufzählungspunkts liegt
+            ist_listenpunkt = False
+            aktuell = elem
+            while aktuell in eltern_map:
+                aktuell = eltern_map[aktuell]
+                if aktuell.tag.endswith("}list-item"):
+                    ist_listenpunkt = True
+                    break
+
+            zeilen.append({"text": text, "ist_liste": ist_listenpunkt})
     return zeilen
 
-
 def rezepte_parsen(zeilen):
-    """Sortiert den Text in Kategorien, Rezepte, Zutaten und Zubereitung."""
+    """Sortiert den Text in Kategorien, Rezepte, Zutaten (inkl. Zwischenüberschriften) und Zubereitung."""
     kategorien_liste = [
         "Delikatessen",
         "Kleine und Partygerichte",
@@ -38,22 +49,26 @@ def rezepte_parsen(zeilen):
 
     kategorie_zuordnung = {}
     aktuelle_kat = "Allgemein"
-    for z in zeilen:
+    for eintrag in zeilen:
+        z = eintrag["text"]
         if any(k.lower() in z.lower() for k in kategorien_liste) and len(z) < 40:
             aktuelle_kat = z
-        elif z == "Zutaten:":
+        elif z.lower().startswith("zutaten:"):
             break
         else:
             kategorie_zuordnung[z.lower()] = aktuelle_kat
 
-    for i, zeile in enumerate(zeilen):
+    for i, eintrag in enumerate(zeilen):
+        zeile = eintrag["text"]
+        ist_liste = eintrag["ist_liste"]
+
         if zeile.lower().startswith("zutaten:"):
-            rezept_name = zeilen[i - 1]
+            rezept_name = zeilen[i - 1]["text"]
             kat = kategorie_zuordnung.get(rezept_name.lower(), "Hauptspeisen")
             aktuelles_rezept = {
                 "name": rezept_name,
                 "kategorie": kat,
-                "zutaten": [],
+                "zutaten": [],  # Speichert jetzt Tupel/Dicts: {'text': ..., 'ist_ueberschrift': ...}
                 "zubereitung": [],
             }
             rezepte.append(aktuelles_rezept)
@@ -61,30 +76,39 @@ def rezepte_parsen(zeilen):
         elif zeile.lower().startswith("zubereitung:"):
             modus = "zubereitung"
         elif aktuelles_rezept is not None:
-            if i + 1 < len(zeilen) and zeilen[i + 1].lower().startswith(
-                "zutaten:"
-            ):
+            if i + 1 < len(zeilen) and zeilen[i + 1][
+                "text"
+            ].lower().startswith("zutaten:"):
                 modus = None
                 continue
+
             if modus == "zutaten":
-                aktuelles_rezept["zutaten"].append(zeile)
+                # Wenn es KEIN Aufzählungspunkt ist (und kein Doppelpunkt wie "Zutaten:"), ist es eine Zwischenüberschrift!
+                ist_zwischenueberschrift = not ist_liste
+                aktuelles_rezept["zutaten"].append(
+                    {"text": zeile, "ist_ueberschrift": ist_zwischenueberschrift}
+                )
             elif modus == "zubereitung":
                 aktuelles_rezept["zubereitung"].append(zeile)
 
     return [r for r in rezepte if len(r["zutaten"]) > 0]
 
-
 def finde_zutat_match(suchwort, zutaten_liste):
-    """Prüft auf Teilwörter oder Tippfehler in den Zutaten."""
+    """Durchsucht nur echte Zutaten (keine Zwischenüberschriften) nach Treffern."""
     suchwort = suchwort.strip().lower()
     if not suchwort:
         return None
 
-    for zutat_zeile in zutaten_liste:
+    # Zwischenüberschriften bei der Suche ignorieren
+    echte_zutaten = [
+        z["text"] for z in zutaten_liste if not z["ist_ueberschrift"]
+    ]
+
+    for zutat_zeile in echte_zutaten:
         if suchwort in zutat_zeile.lower():
             return zutat_zeile
 
-    for zutat_zeile in zutaten_liste:
+    for zutat_zeile in echte_zutaten:
         einzelwoerter = re.findall(r"\w+", zutat_zeile.lower())
         for wort in einzelwoerter:
             if len(wort) >= 3:
@@ -96,19 +120,17 @@ def finde_zutat_match(suchwort, zutaten_liste):
 
     return None
 
-
 # --- OBERFLÄCHE DER APP ---
 st.title("🍽️ Mein Rezeptfinder")
 
-# Option: Neue Datei direkt am Handy hochladen (überschreibt temporär die Standarddatei)
 with st.expander("📂 Rezeptdatei aktualisieren / hochladen"):
     hochgeladene_datei = st.file_uploader(
         "Wähle eine neue .odt Datei aus", type=["odt"]
     )
 
+# HIER DEINEN DATEINAMEN PRÜFEN:
 standard_datei = "Rezeptesammlung_1.1.odt"
 
-# Prüfen, ob eine Datei hochgeladen wurde oder die Standarddatei existiert
 if hochgeladene_datei is not None:
     zeilen = odt_text_auslesen(hochgeladene_datei)
     st.success("Neue Datei erfolgreich geladen!")
@@ -127,17 +149,14 @@ verfuegbare_kategorien = ["Alle Kategorien"] + sorted(
 
 st.caption(f"📚 {len(alle_rezepte)} vollständige Rezepte in der Datenbank")
 
-# 1. Kategorie-Auswahl (Dropdown statt Nummer)
 gewaehlte_kat = st.selectbox("Welche Speiseart suchst du?", verfuegbare_kategorien)
 
-# 2. Zutaten-Eingabe
 zutaten_input = st.text_input(
     "Welche Zutaten hast du da? (Mit Komma trennen)",
     placeholder="z.B. Käse, Tomaten, Hackfleisch",
 )
 gesuchte_zutaten = [z.strip() for z in zutaten_input.split(",") if z.strip()]
 
-# 3. Filtern
 treffer = []
 for rezept in alle_rezepte:
     if (
@@ -162,7 +181,6 @@ for rezept in alle_rezepte:
             {"rezept": rezept, "erkannte_zutaten": gefundene_zuordnungen}
         )
 
-# 4. Ergebnisse anzeigen (Ausklappbare Karten statt Nummern-Auswahl)
 st.divider()
 st.subheader(f"Passende Gerichte ({len(treffer)})")
 
@@ -171,9 +189,7 @@ if not treffer:
 else:
     for eintrag in treffer:
         r = eintrag["rezept"]
-        # Ausklappbare Box für jedes Gericht (drauftippen öffnet das Rezept)
         with st.expander(f"🍲 {r['name']}  |  ({r['kategorie']})"):
-            # Zeigt an, welche Zutaten erkannt wurden
             if eintrag["erkannte_zutaten"]:
                 st.info(
                     "Erkannte Zutaten:\n\n"
@@ -182,9 +198,12 @@ else:
 
             st.markdown("#### 🛒 Zutaten:")
             for z in r["zutaten"]:
-                st.write(f"• {z}")
+                if z["ist_ueberschrift"]:
+                    # Zwischenüberschriften fett und leicht abgesetzt darstellen
+                    st.markdown(f"**{z['text']}**")
+                else:
+                    st.write(f"• {z['text']}")
 
             st.markdown("#### 👨‍🍳 Zubereitung:")
             for schritt in r["zubereitung"]:
                 st.write(f"- {schritt}")
-
