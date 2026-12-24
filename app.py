@@ -278,7 +278,6 @@ gesuchte_zutaten = []
 gesuchter_name = ""
 
 if such_modus == "🥕 Nach Zutaten":
-    st.caption("🟢 **Aktiver Filter:** Zutatensuche")
     if "name_input" in st.session_state:
         st.session_state["name_input"] = ""
 
@@ -289,7 +288,6 @@ if such_modus == "🥕 Nach Zutaten":
     )
     gesuchte_zutaten = [z.strip() for z in zutaten_input.split(",") if z.strip()]
 else:
-    st.caption("🟢 **Aktiver Filter:** Rezeptnamen-Suche")
     if "zutaten_input" in st.session_state:
         st.session_state["zutaten_input"] = ""
 
