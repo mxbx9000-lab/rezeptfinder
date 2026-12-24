@@ -207,11 +207,6 @@ def filter_zuruecksetzen():
     st.session_state["zutaten_input"] = ""
     st.session_state["name_input"] = ""
 
-with st.expander("📂 Rezeptdatei aktualisieren / hochladen"):
-    hochgeladene_datei = st.file_uploader(
-        "Wähle eine neue .odt Datei aus", type=["odt"]
-    )
-
 standard_datei = "Rezeptesammlung_1.1.odt"
 
 if os.path.exists(standard_datei):
