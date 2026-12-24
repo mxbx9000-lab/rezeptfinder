@@ -34,9 +34,29 @@ def odt_text_auslesen(datei_quelle):
 
             zeilen.append({"text": text, "ist_liste": ist_listenpunkt})
     return zeilen
+
+def finde_passende_kategorie(rezept_name, kategorie_zuordnung):
+    """Findet die Kategorie auch bei kleinen Schreibunterschieden (Singular/Plural, Bindestriche)."""
+    name_clean = rezept_name.strip().lower()
+    if name_clean in kategorie_zuordnung:
+        return kategorie_zuordnung[name_clean]
+
+    # Spezialfälle aus deiner Datei abfangen
+    if "avocado" in name_clean and "bagel" in name_clean:
+        return ("Kleine Gerichte", None)
+
+    # Ähnlichkeit prüfen (z. B. Burrito <-> Burritos, Nachoblech <-> Nacho-Blech)
+    beste_uebereinstimmung = difflib.get_close_matches(
+        name_clean, kategorie_zuordnung.keys(), n=1, cutoff=0.75
+    )
+    if beste_uebereinstimmung:
+        return kategorie_zuordnung[beste_uebereinstimmung[0]]
+
+    return ("Allgemein", None)
+
+
 def rezepte_parsen(zeilen):
-    """Sortiert den Text in Kategorien, Rezepte, Zutaten (inkl. Zwischenüberschriften) und Zubereitung."""
-    # Exakte Kategorien aus deinem Inhaltsverzeichnis
+    """Sortiert den Text in Kategorien, Unterkategorien, Rezepte, Zutaten und Zubereitung."""
     kategorien_liste = [
         "Delikatessen",
         "Kleine Gerichte",
@@ -44,13 +64,13 @@ def rezepte_parsen(zeilen):
         "Hauptspeisen",
         "Dessert",
     ]
-    # Unterkategorien, die nicht als Rezeptname gewertet werden sollen
     unterkategorien = ["standard", "exotisch"]
 
     rezepte = []
     aktuelles_rezept = None
     modus = None
 
+    # Speichert zu jedem Gericht ein Tupel: (Hauptkategorie, Unterkategorie)
     kategorie_zuordnung = {}
     aktuelle_kat = "Allgemein"
     aktuelle_unterkat = None
@@ -59,33 +79,21 @@ def rezepte_parsen(zeilen):
     for i, eintrag in enumerate(zeilen):
         z = eintrag["text"]
 
-        # Sobald das erste Rezept mit "Zutaten:" startet, endet das Inhaltsverzeichnis.
-        # Wichtig: Die Zeile direkt davor (i - 1) ist schon der erste Rezepttitel!
         if i + 1 < len(zeilen) and zeilen[i + 1]["text"].lower().startswith(
             "zutaten:"
         ):
             break
 
-        # Prüfen, ob es eine Hauptkategorie ist
         matched_kat = next(
             (k for k in kategorien_liste if k.lower() == z.lower()), None
         )
         if matched_kat:
             aktuelle_kat = matched_kat
-            aktuelle_unterkat = (
-                None  # Unterkategorie zurücksetzen bei neuer Hauptkategorie
-            )
-        # Prüfen, ob es eine Unterkategorie ("Standard" / "exotisch") ist
+            aktuelle_unterkat = None
         elif z.lower() in unterkategorien:
             aktuelle_unterkat = z.capitalize()
         elif z.lower() != "rezepte":
-            # Optional: Unterkategorie mit anhängen, z.B. "Hauptspeisen (Exotisch)"
-            if aktuelle_unterkat:
-                kategorie_zuordnung[z.lower()] = (
-                    f"{aktuelle_kat} ({aktuelle_unterkat})"
-                )
-            else:
-                kategorie_zuordnung[z.lower()] = aktuelle_kat
+            kategorie_zuordnung[z.lower()] = (aktuelle_kat, aktuelle_unterkat)
 
     # 2. Eigentliche Rezepte auslesen
     for i, eintrag in enumerate(zeilen):
@@ -94,10 +102,13 @@ def rezepte_parsen(zeilen):
 
         if zeile.lower().startswith("zutaten:"):
             rezept_name = zeilen[i - 1]["text"]
-            kat = kategorie_zuordnung.get(rezept_name.lower(), "Allgemein")
+            kat, unterkat = finde_passende_kategorie(
+                rezept_name, kategorie_zuordnung
+            )
             aktuelles_rezept = {
                 "name": rezept_name,
                 "kategorie": kat,
+                "unterkategorie": unterkat,
                 "zutaten": [],
                 "zubereitung": [],
             }
@@ -122,13 +133,13 @@ def rezepte_parsen(zeilen):
 
     return [r for r in rezepte if len(r["zutaten"]) > 0]
 
+
 def finde_zutat_match(suchwort, zutaten_liste):
     """Durchsucht nur echte Zutaten (keine Zwischenüberschriften) nach Treffern."""
     suchwort = suchwort.strip().lower()
     if not suchwort:
         return None
 
-    # Zwischenüberschriften bei der Suche ignorieren
     echte_zutaten = [
         z["text"] for z in zutaten_liste if not z["ist_ueberschrift"]
     ]
@@ -149,6 +160,7 @@ def finde_zutat_match(suchwort, zutaten_liste):
 
     return None
 
+
 # --- OBERFLÄCHE DER APP ---
 st.title("🍽️ Mein Rezeptfinder")
 
@@ -157,7 +169,6 @@ with st.expander("📂 Rezeptdatei aktualisieren / hochladen"):
         "Wähle eine neue .odt Datei aus", type=["odt"]
     )
 
-# HIER DEINEN DATEINAMEN PRÜFEN:
 standard_datei = "Rezeptesammlung_1.1.odt"
 
 if hochgeladene_datei is not None:
@@ -172,13 +183,32 @@ else:
     st.stop()
 
 alle_rezepte = rezepte_parsen(zeilen)
-verfuegbare_kategorien = ["Alle Kategorien"] + sorted(
-    list(set(r["kategorie"] for r in alle_rezepte))
+
+# Feste Hauptkategorien immer anzeigen (auch wenn noch keine Rezepte hinterlegt sind)
+basis_kategorien = [
+    "Delikatessen",
+    "Kleine Gerichte",
+    "Party Gerichte",
+    "Hauptspeisen",
+    "Dessert",
+]
+gefundene_kategorien = sorted(list(set(r["kategorie"] for r in alle_rezepte)))
+# Kombinieren, ohne Doppelungen
+alle_kategorien_liste = ["Alle Kategorien"] + list(
+    dict.fromkeys(basis_kategorien + gefundene_kategorien)
 )
 
 st.caption(f"📚 {len(alle_rezepte)} vollständige Rezepte in der Datenbank")
 
-gewaehlte_kat = st.selectbox("Welche Speiseart suchst du?", verfuegbare_kategorien)
+gewaehlte_kat = st.selectbox("Welche Speiseart suchst du?", alle_kategorien_liste)
+
+# Extra-Auswahlfeld nur einblenden, wenn "Hauptspeisen" gewählt wurde
+gewaehlte_unterkat = "Alle Hauptspeisen"
+if gewaehlte_kat == "Hauptspeisen":
+    gewaehlte_unterkat = st.selectbox(
+        "Welche Art von Hauptspeise?",
+        ["Alle Hauptspeisen", "Standard", "Exotisch"],
+    )
 
 zutaten_input = st.text_input(
     "Welche Zutaten hast du da? (Mit Komma trennen)",
@@ -188,12 +218,22 @@ gesuchte_zutaten = [z.strip() for z in zutaten_input.split(",") if z.strip()]
 
 treffer = []
 for rezept in alle_rezepte:
+    # 1. Nach Hauptkategorie filtern
     if (
         gewaehlte_kat != "Alle Kategorien"
         and gewaehlte_kat.lower() != rezept["kategorie"].lower()
     ):
         continue
 
+    # 2. Nach Unterkategorie filtern (falls Hauptspeisen ausgewählt ist)
+    if (
+        gewaehlte_kat == "Hauptspeisen"
+        and gewaehlte_unterkat != "Alle Hauptspeisen"
+    ):
+        if (rezept["unterkategorie"] or "").lower() != gewaehlte_unterkat.lower():
+            continue
+
+    # 3. Nach Zutaten filtern
     gefundene_zuordnungen = []
     alle_gefunden = True
 
@@ -218,7 +258,13 @@ if not treffer:
 else:
     for eintrag in treffer:
         r = eintrag["rezept"]
-        with st.expander(f"🍲 {r['name']}  |  ({r['kategorie']})"):
+        # Unterkategorie im Titel nur anzeigen, wenn vorhanden
+        kat_anzeige = (
+            f"{r['kategorie']} - {r['unterkategorie']}"
+            if r["unterkategorie"]
+            else r["kategorie"]
+        )
+        with st.expander(f"🍲 {r['name']}  |  ({kat_anzeige})"):
             if eintrag["erkannte_zutaten"]:
                 st.info(
                     "Erkannte Zutaten:\n\n"
@@ -228,7 +274,6 @@ else:
             st.markdown("#### 🛒 Zutaten:")
             for z in r["zutaten"]:
                 if z["ist_ueberschrift"]:
-                    # Zwischenüberschriften fett und leicht abgesetzt darstellen
                     st.markdown(f"**{z['text']}**")
                 else:
                     st.write(f"• {z['text']}")
