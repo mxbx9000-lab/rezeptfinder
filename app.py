@@ -34,41 +34,71 @@ def odt_text_auslesen(datei_quelle):
 
             zeilen.append({"text": text, "ist_liste": ist_listenpunkt})
     return zeilen
-
 def rezepte_parsen(zeilen):
     """Sortiert den Text in Kategorien, Rezepte, Zutaten (inkl. Zwischenüberschriften) und Zubereitung."""
+    # Exakte Kategorien aus deinem Inhaltsverzeichnis
     kategorien_liste = [
         "Delikatessen",
-        "Kleine und Partygerichte",
+        "Kleine Gerichte",
+        "Party Gerichte",
         "Hauptspeisen",
         "Dessert",
     ]
+    # Unterkategorien, die nicht als Rezeptname gewertet werden sollen
+    unterkategorien = ["standard", "exotisch"]
+
     rezepte = []
     aktuelles_rezept = None
     modus = None
 
     kategorie_zuordnung = {}
     aktuelle_kat = "Allgemein"
-    for eintrag in zeilen:
-        z = eintrag["text"]
-        if any(k.lower() in z.lower() for k in kategorien_liste) and len(z) < 40:
-            aktuelle_kat = z
-        elif z.lower().startswith("zutaten:"):
-            break
-        else:
-            kategorie_zuordnung[z.lower()] = aktuelle_kat
+    aktuelle_unterkat = None
 
+    # 1. Inhaltsverzeichnis am Anfang der Datei auslesen
+    for i, eintrag in enumerate(zeilen):
+        z = eintrag["text"]
+
+        # Sobald das erste Rezept mit "Zutaten:" startet, endet das Inhaltsverzeichnis.
+        # Wichtig: Die Zeile direkt davor (i - 1) ist schon der erste Rezepttitel!
+        if i + 1 < len(zeilen) and zeilen[i + 1]["text"].lower().startswith(
+            "zutaten:"
+        ):
+            break
+
+        # Prüfen, ob es eine Hauptkategorie ist
+        matched_kat = next(
+            (k for k in kategorien_liste if k.lower() == z.lower()), None
+        )
+        if matched_kat:
+            aktuelle_kat = matched_kat
+            aktuelle_unterkat = (
+                None  # Unterkategorie zurücksetzen bei neuer Hauptkategorie
+            )
+        # Prüfen, ob es eine Unterkategorie ("Standard" / "exotisch") ist
+        elif z.lower() in unterkategorien:
+            aktuelle_unterkat = z.capitalize()
+        elif z.lower() != "rezepte":
+            # Optional: Unterkategorie mit anhängen, z.B. "Hauptspeisen (Exotisch)"
+            if aktuelle_unterkat:
+                kategorie_zuordnung[z.lower()] = (
+                    f"{aktuelle_kat} ({aktuelle_unterkat})"
+                )
+            else:
+                kategorie_zuordnung[z.lower()] = aktuelle_kat
+
+    # 2. Eigentliche Rezepte auslesen
     for i, eintrag in enumerate(zeilen):
         zeile = eintrag["text"]
         ist_liste = eintrag["ist_liste"]
 
         if zeile.lower().startswith("zutaten:"):
             rezept_name = zeilen[i - 1]["text"]
-            kat = kategorie_zuordnung.get(rezept_name.lower(), "Hauptspeisen")
+            kat = kategorie_zuordnung.get(rezept_name.lower(), "Allgemein")
             aktuelles_rezept = {
                 "name": rezept_name,
                 "kategorie": kat,
-                "zutaten": [],  # Speichert jetzt Tupel/Dicts: {'text': ..., 'ist_ueberschrift': ...}
+                "zutaten": [],
                 "zubereitung": [],
             }
             rezepte.append(aktuelles_rezept)
@@ -83,7 +113,6 @@ def rezepte_parsen(zeilen):
                 continue
 
             if modus == "zutaten":
-                # Wenn es KEIN Aufzählungspunkt ist (und kein Doppelpunkt wie "Zutaten:"), ist es eine Zwischenüberschrift!
                 ist_zwischenueberschrift = not ist_liste
                 aktuelles_rezept["zutaten"].append(
                     {"text": zeile, "ist_ueberschrift": ist_zwischenueberschrift}
