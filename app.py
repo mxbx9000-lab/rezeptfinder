@@ -214,16 +214,12 @@ with st.expander("📂 Rezeptdatei aktualisieren / hochladen"):
 
 standard_datei = "Rezeptesammlung_1.1.odt"
 
-if hochgeladene_datei is not None:
-    zeilen = odt_text_auslesen(hochgeladene_datei)
-    st.success("Neue Datei erfolgreich geladen!")
-elif os.path.exists(standard_datei):
+if os.path.exists(standard_datei):
     zeilen = odt_text_auslesen(standard_datei)
 else:
-    st.error(
-        f"Die Datei '{standard_datei}' wurde nicht gefunden. Bitte lade sie oben hoch!"
-    )
+    st.error(f"Die Datei '{standard_datei}' wurde nicht gefunden.")
     st.stop()
+
 
 alle_rezepte = rezepte_parsen(zeilen)
 
