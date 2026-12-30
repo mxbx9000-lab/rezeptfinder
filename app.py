@@ -1,4 +1,5 @@
 import difflib
+import html
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -19,10 +20,133 @@ BASIS_KATEGORIEN = [
 
 MAX_AUSWAHL = 6
 
+# --- COMPACT-CSS FÜR HANDY & DESKTOP (verhindert Umbruch bei Faktor & Löschen) ---
+st.markdown(
+    """<style>
+div[data-testid="stElementContainer"]:has(style),
+div[data-testid="element-container"]:has(style) {
+height: 0 !important;
+margin: 0 !important;
+padding: 0 !important;
+overflow: hidden !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) {
+display: flex !important;
+flex-direction: row !important;
+flex-wrap: nowrap !important;
+align-items: center !important;
+justify-content: flex-start !important;
+gap: 0.35rem !important;
+width: 100% !important;
+overflow-x: auto !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) > div,
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) > div[data-testid="stColumn"],
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) > div[data-testid="column"] {
+flex: 0 0 auto !important;
+width: auto !important;
+min-width: 0 !important;
+max-width: none !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) [data-testid="stVerticalBlock"],
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) [data-testid="stVerticalBlockBorderWrapper"] > div {
+gap: 0 !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) [data-testid="stElementContainer"],
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) [data-testid="element-container"],
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) .stMarkdown {
+margin: 0 !important;
+width: auto !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) p {
+margin: 0 !important;
+padding: 0 !important;
+line-height: 2rem !important;
+white-space: nowrap !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) .faktor-row-anchor {
+font-size: 0.9rem !important;
+opacity: 0.85 !important;
+margin-right: 0.15rem !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) .faktor-wert {
+min-width: 2.6rem !important;
+text-align: center !important;
+font-size: 0.95rem !important;
+font-weight: 700 !important;
+line-height: 2rem !important;
+white-space: nowrap !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.faktor-row-anchor) .stButton > button {
+width: auto !important;
+min-width: 2.1rem !important;
+height: 2rem !important;
+min-height: 2rem !important;
+padding: 0 0.55rem !important;
+font-size: 0.88rem !important;
+line-height: 1 !important;
+white-space: nowrap !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) {
+display: flex !important;
+flex-direction: row !important;
+flex-wrap: nowrap !important;
+align-items: center !important;
+gap: 0.35rem !important;
+width: 100% !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) > div:first-child {
+flex: 1 1 auto !important;
+width: auto !important;
+min-width: 0 !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) > div:not(:first-child) {
+flex: 0 0 auto !important;
+width: auto !important;
+min-width: 0 !important;
+max-width: none !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) [data-testid="stVerticalBlock"],
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) [data-testid="stVerticalBlockBorderWrapper"] > div {
+gap: 0 !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) [data-testid="stElementContainer"],
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) [data-testid="element-container"] {
+margin: 0 !important;
+width: auto !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) p {
+margin: 0 !important;
+padding: 0 !important;
+line-height: 1.25 !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) .rezept-kopf-anchor {
+font-size: 1.05rem !important;
+line-height: 1.25 !important;
+overflow-wrap: break-word !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) .rezept-del-label {
+font-size: 0.78rem !important;
+opacity: 0.7 !important;
+white-space: nowrap !important;
+line-height: 1.75rem !important;
+}
+div[data-testid="stHorizontalBlock"]:has(.rezept-kopf-anchor) .stButton > button {
+width: 1.75rem !important;
+min-width: 1.75rem !important;
+height: 1.75rem !important;
+min-height: 1.75rem !important;
+padding: 0 !important;
+font-size: 0.9rem !important;
+line-height: 1 !important;
+}
+</style>""",
+    unsafe_allow_html=True,
+)
+
 # --- HILFSTABELLEN FÜR MENGEN & EINHEITEN ---
 ZAHL_MUSTER = r"(?:\d+\s+\d+\s*/\s*\d+|\d+\s*/\s*\d+|\d+(?:[.,]\d+)?)"
 
-# Einheiten, die direkt ohne Leerzeichen hinter der Zahl stehen dürfen (z. B. "200g", "1l")
 ANGEHAENGTE_EINHEITEN = {
     "g": "g",
     "gr": "g",
@@ -41,7 +165,6 @@ ANGEHAENGTE_EINHEITEN = {
     "tl": "tl",
 }
 
-# Einheiten, die nur mit Leerzeichen nach der Zahl erkannt werden (z. B. "1 Dose")
 GETRENNTE_EINHEITEN = {
     "esslöffel": "el",
     "teelöffel": "tl",
@@ -107,7 +230,6 @@ GETRENNTE_EINHEITEN = {
 
 ALLE_EINHEITEN = {**ANGEHAENGTE_EINHEITEN, **GETRENNTE_EINHEITEN}
 
-# Anzeigeform: (Singular, Plural)
 EINHEIT_ANZEIGE = {
     "g": ("g", "g"),
     "mg": ("mg", "mg"),
@@ -148,7 +270,6 @@ EINHEIT_ANZEIGE = {
     "tuete": ("Tüte", "Tüten"),
 }
 
-# Gängige Pluralformen zum sauberen Zusammenführen (z. B. "Zwiebeln" -> "Zwiebel")
 PLURAL_ZU_SINGULAR = {
     "eier": "ei",
     "äpfel": "apfel",
@@ -353,7 +474,7 @@ def rezepte_parsen(zeilen):
 
 # --- ZAHLEN, SKALIERUNG & EINKAUFSLISTE ---
 def formatiere_faktor(faktor):
-    """Formatiert den Faktor schön mit Komma (z. B. 0,5x, 1x, 1,5x)."""
+    """Formatiert den Faktor schön mit Komma (z. B. 0,5x, 1x, 2x)."""
     if float(faktor).is_integer():
         return f"{int(faktor)}x"
     return f"{faktor:.1f}x".replace(".", ",")
@@ -403,7 +524,6 @@ def skaliere_zutat(zeile, faktor):
 
     text = _normalisiere_brueche(zeile)
 
-    # Bereichsangaben wie "1-2 EL Öl" oder "ca. 2–3 Tomaten"
     match_bereich = re.match(
         rf"^((?:ca\.\s*|etwa\s+)?)({ZAHL_MUSTER})(\s*[-–]\s*)({ZAHL_MUSTER})(.*)$",
         text,
@@ -418,7 +538,6 @@ def skaliere_zutat(zeile, faktor):
         except (ValueError, ZeroDivisionError):
             return zeile
 
-    # Einzelzahl wie "200g Mehl", "1,5 EL Öl" oder "1/2 TL Salz"
     match_einzel = re.match(
         rf"^((?:ca\.\s*|etwa\s+)?)({ZAHL_MUSTER})(.*)$",
         text,
@@ -447,7 +566,7 @@ def _normalisiere_zutat_name(name):
 
 
 def _auto_plural(name):
-    """Setzt das letzte Wort in den Plural, falls eindeutig bekannt (z. B. Zwiebel -> Zwiebeln)."""
+    """Setzt das letzte Wort in den Plural, falls eindeutig bekannt."""
     woerter = name.split(" ")
     if not woerter:
         return name
@@ -466,7 +585,6 @@ def zerlege_zutat(zeile):
     text = _normalisiere_brueche(zeile)
     original_sauber = re.sub(r"\s+", " ", zeile.strip())
 
-    # Bereichsangaben wie "1-2 EL Öl" unverändert lassen, um keine falsche Summe zu erzeugen
     if re.match(
         rf"^(?:ca\.\s*|etwa\s+)?{ZAHL_MUSTER}\s*[-–]\s*{ZAHL_MUSTER}",
         text,
@@ -508,7 +626,6 @@ def zerlege_zutat(zeile):
             einheit = ALLE_EINHEITEN[einheit_roh]
             name = kandidat_name
         else:
-            # Falls nur Zahl + Einheit ohne Zutatennamen dasteht
             return None, "", original_sauber, False
     else:
         name = rest_stripped.strip(" ,;:.")
@@ -516,7 +633,6 @@ def zerlege_zutat(zeile):
     if not name:
         return None, "", original_sauber, False
 
-    # Für saubere Summen in Basiseinheit umrechnen
     if einheit == "kg":
         menge *= 1000
         einheit = "g"
@@ -579,7 +695,6 @@ def erstelle_einkaufsliste(
                     eintrag["menge"] += menge
                 eintrag["hat_ca"] = eintrag["hat_ca"] or hat_ca
 
-            # Pluralform merken, falls eine vorkommt (für schöne Anzeige bei Menge > 1)
             letztes_wort = name.split(" ")[-1].lower() if name else ""
             if letztes_wort in PLURAL_ZU_SINGULAR:
                 gruppiert[schluessel]["plural_name"] = name
@@ -609,7 +724,6 @@ def formatiere_einkaufs_zeile(eintrag, mit_rezept_anzahl=True):
         anzeige_menge = menge
         einheit_str = ""
 
-        # Ab 1000 g / 1000 ml wieder übersichtlich in kg / l umrechnen
         if einheit == "g" and menge >= 1000:
             anzeige_menge = menge / 1000
             einheit_str = "kg"
@@ -725,14 +839,32 @@ def finde_rezeptname_match(suchbegriff, rezept_name):
 # --- SESSION STATE & CALLBACKS ---
 if "faktor" not in st.session_state:
     st.session_state["faktor"] = 1.0
+elif st.session_state["faktor"] > 1.0 and not float(
+    st.session_state["faktor"]
+).is_integer():
+    st.session_state["faktor"] = float(round(st.session_state["faktor"]))
 
 if "ausgewaehlte_rezepte" not in st.session_state:
     st.session_state["ausgewaehlte_rezepte"] = []
 
+if "expander_version" not in st.session_state:
+    st.session_state["expander_version"] = {}
 
-def faktor_aendern(delta):
-    neuer_faktor = round(st.session_state["faktor"] + delta, 1)
-    st.session_state["faktor"] = max(0.5, neuer_faktor)
+
+def faktor_verringern():
+    aktuell = st.session_state["faktor"]
+    if aktuell <= 1.0:
+        st.session_state["faktor"] = 0.5
+    else:
+        st.session_state["faktor"] = float(int(round(aktuell)) - 1)
+
+
+def faktor_erhoehen():
+    aktuell = st.session_state["faktor"]
+    if aktuell < 1.0:
+        st.session_state["faktor"] = 1.0
+    else:
+        st.session_state["faktor"] = float(int(round(aktuell)) + 1)
 
 
 def faktor_reset():
@@ -743,6 +875,10 @@ def rezept_hinzufuegen(rezept_id):
     auswahl = st.session_state["ausgewaehlte_rezepte"]
     if rezept_id not in auswahl and len(auswahl) < MAX_AUSWAHL:
         auswahl.append(rezept_id)
+    # Zähler erhöhen -> ändert den Expander-Titel unsichtbar und klappt ihn sofort ein
+    st.session_state["expander_version"][rezept_id] = (
+        st.session_state["expander_version"].get(rezept_id, 0) + 1
+    )
 
 
 def rezept_entfernen(rezept_id):
@@ -791,7 +927,6 @@ else:
 
 alle_rezepte = rezepte_parsen(zeilen)
 
-# Eindeutige ID pro Rezept vergeben (schützt auch bei doppelten Namen)
 rezepte_nach_id = {}
 name_zaehler = {}
 for r in alle_rezepte:
@@ -839,52 +974,44 @@ if gewaehlte_kat == "Hauptspeisen":
         key="unterkat_select",
     )
 
-# Dezenter einzeiliger Zutaten-Multiplikator: Label | − | Faktor | + | ↺ 1x
-m_label, m_minus, m_val, m_plus, m_reset, _ = st.columns(
-    [1.35, 0.7, 0.8, 0.7, 1.05, 1.4],
-    gap="small",
-    vertical_alignment="center",
+# Kompakter einzeiliger Zutaten-Multiplikator (auch am Handy in 1 Zeile!)
+faktor = st.session_state["faktor"]
+f_lbl, f_minus, f_val, f_plus, f_reset = st.columns(
+    5, vertical_alignment="center"
 )
-with m_label:
+with f_lbl:
     st.markdown(
-        "<span style='font-size:0.9rem; opacity:0.85;'>Zutaten-Faktor:</span>",
+        "<span class='faktor-row-anchor'>Faktor:</span>",
         unsafe_allow_html=True,
     )
-with m_minus:
+with f_minus:
     st.button(
         "−",
-        on_click=faktor_aendern,
-        args=(-0.5,),
-        disabled=(st.session_state["faktor"] <= 0.5),
-        use_container_width=True,
+        on_click=faktor_verringern,
+        disabled=(faktor <= 0.5),
         key="btn_minus",
-        help="Faktor verringern (−0,5)",
+        help="Faktor verringern",
     )
-with m_val:
+with f_val:
     st.markdown(
-        f"<div style='text-align:center; font-size:0.95rem; font-weight:600; white-space:nowrap;'>{formatiere_faktor(st.session_state['faktor'])}</div>",
+        f"<div class='faktor-wert'>{formatiere_faktor(faktor)}</div>",
         unsafe_allow_html=True,
     )
-with m_plus:
+with f_plus:
     st.button(
         "+",
-        on_click=faktor_aendern,
-        args=(0.5,),
-        use_container_width=True,
+        on_click=faktor_erhoehen,
         key="btn_plus",
-        help="Faktor erhöhen (+0,5)",
+        help="Faktor erhöhen",
     )
-with m_reset:
+with f_reset:
     st.button(
         "↺ 1x",
         on_click=faktor_reset,
-        disabled=(st.session_state["faktor"] == 1.0),
-        use_container_width=True,
+        disabled=(faktor == 1.0),
         key="btn_faktor_reset",
-        help="Faktor auf 1x zurücksetzen",
+        help="Auf 1x zurücksetzen",
     )
-
-faktor = st.session_state["faktor"]
 
 st.divider()
 
@@ -972,7 +1099,14 @@ else:
             if r["unterkategorie"]
             else r["kategorie"]
         )
-        with st.expander(f"🍲 {r['name']}  |  ({kat_anzeige})"):
+        bereits_gewaehlt = rid in st.session_state["ausgewaehlte_rezepte"]
+        exp_version = st.session_state["expander_version"].get(rid, 0)
+        expander_label = (
+            f"🍲 {r['name']}  |  ({kat_anzeige})"
+            + ("  ✓" if bereits_gewaehlt else "")
+            + ("\u200b" * exp_version)
+        )
+        with st.expander(expander_label, expanded=False):
             if eintrag["erkannte_zutaten"]:
                 st.info(
                     "Erkannte Zutaten:\n\n"
@@ -996,7 +1130,6 @@ else:
                 st.write(f"- {schritt}")
 
             st.divider()
-            bereits_gewaehlt = rid in st.session_state["ausgewaehlte_rezepte"]
             limit_erreicht = (
                 len(st.session_state["ausgewaehlte_rezepte"]) >= MAX_AUSWAHL
             )
@@ -1046,10 +1179,23 @@ if ausgewaehlte_ids:
             if r["unterkategorie"]
             else r["kategorie"]
         )
+        name_html = html.escape(r["name"])
+        kat_html = html.escape(kat_anzeige)
+
         with st.container(border=True):
-            h_titel, h_entf = st.columns([5, 1], vertical_alignment="center")
+            h_titel, h_del_lbl, h_entf = st.columns(
+                [5, 1, 0.6], vertical_alignment="center"
+            )
             with h_titel:
-                st.markdown(f"#### 🍲 {r['name']}  \n*{kat_anzeige}*")
+                st.markdown(
+                    f"<div class='rezept-kopf-anchor'><strong>🍲 {name_html}</strong><br><span style='font-size:0.82rem; font-style:italic; opacity:0.75;'>{kat_html}</span></div>",
+                    unsafe_allow_html=True,
+                )
+            with h_del_lbl:
+                st.markdown(
+                    "<span class='rezept-del-label'>Löschen</span>",
+                    unsafe_allow_html=True,
+                )
             with h_entf:
                 st.button(
                     "−",
@@ -1057,7 +1203,6 @@ if ausgewaehlte_ids:
                     on_click=rezept_entfernen,
                     args=(rid,),
                     help="Auswahl aufheben",
-                    use_container_width=True,
                 )
 
             zutaten_titel = (
@@ -1080,34 +1225,29 @@ if ausgewaehlte_ids:
                     for schritt in r["zubereitung"]:
                         st.write(f"- {schritt}")
 
-    # --- GEMEINSAME EINKAUFSLISTE ---
+    # --- GEMEINSAME EINKAUFSLISTE (startet eingeklappt) ---
     st.divider()
-    einkauf_titel = (
-        f"🛒 Gemeinsame Einkaufsliste ({formatiere_faktor(faktor)})"
-        if faktor != 1.0
-        else "🛒 Gemeinsame Einkaufsliste"
-    )
-    st.subheader(einkauf_titel)
+    with st.expander("🛒 Gemeinsame Einkaufsliste", expanded=False):
+        st.caption(f"Mengen für Faktor **{formatiere_faktor(faktor)}**")
 
-    abgehakte_ausblenden = st.checkbox(
-        "Bereits in den Rezepten abgehakte Zutaten ausblenden",
-        value=True,
-        key="shop_hide_checked",
-    )
-
-    einkaufsliste = erstelle_einkaufsliste(
-        ausgewaehlte_ids,
-        rezepte_nach_id,
-        faktor,
-        abgehakte_ausblenden=abgehakte_ausblenden,
-    )
-
-    if not einkaufsliste:
-        st.success(
-            "Alle Zutaten sind bereits abgehakt – du hast schon alles da!"
+        abgehakte_ausblenden = st.checkbox(
+            "Bereits in den Rezepten abgehakte Zutaten ausblenden",
+            value=True,
+            key="shop_hide_checked",
         )
-    else:
-        with st.container(border=True):
+
+        einkaufsliste = erstelle_einkaufsliste(
+            ausgewaehlte_ids,
+            rezepte_nach_id,
+            faktor,
+            abgehakte_ausblenden=abgehakte_ausblenden,
+        )
+
+        if not einkaufsliste:
+            st.success(
+                "Alle Zutaten sind bereits abgehakt – du hast schon alles da!"
+            )
+        else:
             kopier_zeilen = []
             for item in einkaufsliste:
                 anzeige = formatiere_einkaufs_zeile(
@@ -1118,5 +1258,9 @@ if ausgewaehlte_ids:
                     f"- {formatiere_einkaufs_zeile(item, mit_rezept_anzahl=False)}"
                 )
 
-        with st.expander("📋 Als Text zum Kopieren anzeigen"):
-            st.code("\n".join(kopier_zeilen), language=None)
+            if st.toggle(
+                "📋 Als Text zum Kopieren anzeigen",
+                value=False,
+                key="shop_show_copy",
+            ):
+                st.code("\n".join(kopier_zeilen), language=None)
