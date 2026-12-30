@@ -475,4 +475,648 @@ def zerlege_zutat(zeile):
         return None, "", original_sauber, False
 
     match = re.match(
-        rf"^((?:ca\.\s*|etwa\s+)
+        rf"^((?:ca\.\s*|etwa\s+)?)({ZAHL_MUSTER})(.*)$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return None, "", original_sauber, False
+
+    prefix, z_roh, rest = match.groups()
+    hat_ca = bool(prefix.strip())
+    try:
+        menge = _parse_zahl(z_roh)
+    except (ValueError, ZeroDivisionError):
+        return None, "", original_sauber, False
+
+    hatte_leerzeichen = rest.startswith((" ", "\t"))
+    rest_stripped = rest.lstrip()
+
+    einheit = ""
+    name = rest_stripped
+
+    pattern = _REGEX_ALLE if hatte_leerzeichen else _REGEX_ANGEHAENGT
+    unit_match = re.match(
+        rf"^({pattern})\.?(?:\s+|$)(.*)$",
+        rest_stripped,
+        flags=re.IGNORECASE,
+    )
+    if unit_match:
+        einheit_roh = unit_match.group(1).lower()
+        kandidat_name = unit_match.group(2).strip(" ,;:.")
+        if kandidat_name:
+            einheit = ALLE_EINHEITEN[einheit_roh]
+            name = kandidat_name
+        else:
+            # Falls nur Zahl + Einheit ohne Zutatennamen dasteht
+            return None, "", original_sauber, False
+    else:
+        name = rest_stripped.strip(" ,;:.")
+
+    if not name:
+        return None, "", original_sauber, False
+
+    # Für saubere Summen in Basiseinheit umrechnen
+    if einheit == "kg":
+        menge *= 1000
+        einheit = "g"
+    elif einheit == "l":
+        menge *= 1000
+        einheit = "ml"
+    elif einheit == "dl":
+        menge *= 100
+        einheit = "ml"
+    elif einheit == "cl":
+        menge *= 10
+        einheit = "ml"
+
+    return menge, einheit, name, hat_ca
+
+
+def _sortier_text(s):
+    s = s.lower()
+    for alt, neu in (("ä", "a"), ("ö", "o"), ("ü", "u"), ("ß", "ss")):
+        s = s.replace(alt, neu)
+    return s
+
+
+def erstelle_einkaufsliste(
+    ausgewaehlte_ids, rezepte_nach_id, faktor, abgehakte_ausblenden=True
+):
+    """Fasst Zutaten aller ausgewählten Rezepte zusammen und addiert gleiche Mengen."""
+    gruppiert = {}
+
+    for rid in ausgewaehlte_ids:
+        rezept = rezepte_nach_id[rid]
+        for idx, z in enumerate(rezept["zutaten"]):
+            if z["ist_ueberschrift"]:
+                continue
+
+            if abgehakte_ausblenden and st.session_state.get(
+                f"chk::{rid}::{idx}", False
+            ):
+                continue
+
+            skaliert = skaliere_zutat(z["text"], faktor)
+            menge, einheit, name, hat_ca = zerlege_zutat(skaliert)
+            name_key = _normalisiere_zutat_name(name)
+            schluessel = (name_key, einheit, menge is not None)
+
+            if schluessel not in gruppiert:
+                gruppiert[schluessel] = {
+                    "key": f"{name_key}__{einheit}__{'q' if menge is not None else 't'}",
+                    "name_key": name_key,
+                    "einheit": einheit,
+                    "menge": menge,
+                    "hat_ca": hat_ca,
+                    "display_name": name,
+                    "plural_name": None,
+                    "rezepte": set(),
+                }
+            else:
+                eintrag = gruppiert[schluessel]
+                if menge is not None and eintrag["menge"] is not None:
+                    eintrag["menge"] += menge
+                eintrag["hat_ca"] = eintrag["hat_ca"] or hat_ca
+
+            # Pluralform merken, falls eine vorkommt (für schöne Anzeige bei Menge > 1)
+            letztes_wort = name.split(" ")[-1].lower() if name else ""
+            if letztes_wort in PLURAL_ZU_SINGULAR:
+                gruppiert[schluessel]["plural_name"] = name
+
+            gruppiert[schluessel]["rezepte"].add(rezept["name"])
+
+    ergebnis = list(gruppiert.values())
+    ergebnis.sort(
+        key=lambda e: (
+            _sortier_text(e["name_key"]),
+            0 if e["menge"] is not None else 1,
+            e["einheit"],
+        )
+    )
+    return ergebnis
+
+
+def formatiere_einkaufs_zeile(eintrag, mit_rezept_anzahl=True):
+    """Formatiert einen zusammengefassten Einkaufslisten-Eintrag zur Anzeige."""
+    menge = eintrag["menge"]
+    einheit = eintrag["einheit"]
+    anzahl_rezepte = len(eintrag["rezepte"])
+
+    if menge is None:
+        zeile = eintrag["display_name"]
+    else:
+        anzeige_menge = menge
+        einheit_str = ""
+
+        # Ab 1000 g / 1000 ml wieder übersichtlich in kg / l umrechnen
+        if einheit == "g" and menge >= 1000:
+            anzeige_menge = menge / 1000
+            einheit_str = "kg"
+        elif einheit == "ml" and menge >= 1000:
+            anzeige_menge = menge / 1000
+            einheit_str = "l"
+        elif einheit in EINHEIT_ANZEIGE:
+            singular, plural = EINHEIT_ANZEIGE[einheit]
+            einheit_str = singular if 0 < menge <= 1 else plural
+
+        zahl_str = _formatiere_zahl(anzeige_menge)
+        prefix = "ca. " if eintrag["hat_ca"] else ""
+
+        name_str = eintrag["display_name"]
+        if einheit == "" and menge > 1:
+            if eintrag["plural_name"]:
+                name_str = eintrag["plural_name"]
+            else:
+                name_str = _auto_plural(name_str)
+
+        if einheit_str:
+            zeile = f"{prefix}{zahl_str} {einheit_str} {name_str}"
+        else:
+            zeile = f"{prefix}{zahl_str} {name_str}"
+
+    if mit_rezept_anzahl and anzahl_rezepte > 1:
+        return f"{zeile}  · {anzahl_rezepte} Rezepte"
+    return zeile
+
+
+def sortier_schluessel(eintrag):
+    """Sortiert nach Kategorie-Reihenfolge, dann Unterkategorie, dann alphabetisch."""
+    r = eintrag["rezept"]
+    kat = r["kategorie"]
+    if kat in BASIS_KATEGORIEN:
+        kat_index = BASIS_KATEGORIEN.index(kat)
+    else:
+        kat_index = len(BASIS_KATEGORIEN)
+
+    unterkat = (r["unterkategorie"] or "").lower()
+    if unterkat == "standard":
+        unterkat_index = 0
+    elif unterkat == "exotisch":
+        unterkat_index = 1
+    else:
+        unterkat_index = 2
+
+    return (kat_index, unterkat_index, r["name"].lower())
+
+
+def finde_zutat_match(suchwort, zutaten_liste):
+    """Durchsucht nur echte Zutaten (keine Zwischenüberschriften) nach Treffern."""
+    suchwort = suchwort.strip().lower()
+    if not suchwort:
+        return None
+
+    echte_zutaten = [
+        z["text"] for z in zutaten_liste if not z["ist_ueberschrift"]
+    ]
+
+    for zutat_zeile in echte_zutaten:
+        if suchwort in zutat_zeile.lower():
+            return zutat_zeile
+
+    ignorierte_adjektive = {
+        "frisch",
+        "frische",
+        "frischer",
+        "frisches",
+        "frischem",
+    }
+
+    for zutat_zeile in echte_zutaten:
+        einzelwoerter = re.findall(r"\w+", zutat_zeile.lower())
+        for wort in einzelwoerter:
+            if len(wort) < 3:
+                continue
+            if "käse" in suchwort and wort in ignorierte_adjektive:
+                continue
+            if abs(len(suchwort) - len(wort)) > 3:
+                continue
+
+            if difflib.SequenceMatcher(None, suchwort, wort).ratio() >= 0.80:
+                return zutat_zeile
+
+    return None
+
+
+def finde_rezeptname_match(suchbegriff, rezept_name):
+    """Sucht nach Schlagworten im Rezeptnamen."""
+    suchbegriff = suchbegriff.strip().lower()
+    if not suchbegriff:
+        return True
+
+    name_lower = rezept_name.lower()
+    if suchbegriff in name_lower:
+        return True
+
+    woerter = re.findall(r"\w+", name_lower)
+    for wort in woerter:
+        if len(wort) >= 3:
+            if suchbegriff in wort or wort in suchbegriff:
+                return True
+            if (
+                difflib.SequenceMatcher(None, suchbegriff, wort).ratio()
+                >= 0.80
+            ):
+                return True
+
+    return False
+
+
+# --- SESSION STATE & CALLBACKS ---
+if "faktor" not in st.session_state:
+    st.session_state["faktor"] = 1.0
+
+if "ausgewaehlte_rezepte" not in st.session_state:
+    st.session_state["ausgewaehlte_rezepte"] = []
+
+
+def faktor_aendern(delta):
+    neuer_faktor = round(st.session_state["faktor"] + delta, 1)
+    st.session_state["faktor"] = max(0.5, neuer_faktor)
+
+
+def faktor_reset():
+    st.session_state["faktor"] = 1.0
+
+
+def rezept_hinzufuegen(rezept_id):
+    auswahl = st.session_state["ausgewaehlte_rezepte"]
+    if rezept_id not in auswahl and len(auswahl) < MAX_AUSWAHL:
+        auswahl.append(rezept_id)
+
+
+def rezept_entfernen(rezept_id):
+    auswahl = st.session_state["ausgewaehlte_rezepte"]
+    if rezept_id in auswahl:
+        auswahl.remove(rezept_id)
+    prefix = f"chk::{rezept_id}::"
+    for key in [k for k in st.session_state.keys() if k.startswith(prefix)]:
+        del st.session_state[key]
+    if not auswahl:
+        for key in [
+            k for k in st.session_state.keys() if k.startswith("shop_chk::")
+        ]:
+            del st.session_state[key]
+
+
+def auswahl_leeren():
+    st.session_state["ausgewaehlte_rezepte"] = []
+    for key in [
+        k
+        for k in st.session_state.keys()
+        if k.startswith("chk::") or k.startswith("shop_chk::")
+    ]:
+        del st.session_state[key]
+
+
+def filter_zuruecksetzen():
+    st.session_state["kat_select"] = "Alle Kategorien"
+    st.session_state["unterkat_select"] = "Alle Hauptspeisen"
+    st.session_state["such_modus"] = "🥕 Nach Zutaten"
+    st.session_state["zutaten_input"] = ""
+    st.session_state["name_input"] = ""
+    st.session_state["faktor"] = 1.0
+
+
+# --- OBERFLÄCHE DER APP ---
+st.title("🍽️ Mein Rezeptfinder")
+
+standard_datei = "Rezeptesammlung_1.1.odt"
+
+if os.path.exists(standard_datei):
+    zeilen = odt_text_auslesen(standard_datei)
+else:
+    st.error(f"Die Datei '{standard_datei}' wurde nicht gefunden.")
+    st.stop()
+
+alle_rezepte = rezepte_parsen(zeilen)
+
+# Eindeutige ID pro Rezept vergeben (schützt auch bei doppelten Namen)
+rezepte_nach_id = {}
+name_zaehler = {}
+for r in alle_rezepte:
+    basis = r["name"].strip()
+    count = name_zaehler.get(basis, 0)
+    name_zaehler[basis] = count + 1
+    rid = basis if count == 0 else f"{basis}__{count}"
+    r["id"] = rid
+    rezepte_nach_id[rid] = r
+
+st.session_state["ausgewaehlte_rezepte"] = [
+    rid
+    for rid in st.session_state["ausgewaehlte_rezepte"]
+    if rid in rezepte_nach_id
+]
+
+gefundene_kategorien = sorted(list(set(r["kategorie"] for r in alle_rezepte)))
+alle_kategorien_liste = ["Alle Kategorien"] + list(
+    dict.fromkeys(BASIS_KATEGORIEN + gefundene_kategorien)
+)
+
+# Kopfzeile mit Rezeptanzahl links und Reset-Button rechts
+col_info, col_reset = st.columns([3, 1])
+with col_info:
+    st.caption(f"📚 {len(alle_rezepte)} vollständige Rezepte in der Datenbank")
+with col_reset:
+    st.button(
+        "🔄 Filter zurücksetzen",
+        on_click=filter_zuruecksetzen,
+        use_container_width=True,
+    )
+
+# Kategorie-Auswahl
+gewaehlte_kat = st.selectbox(
+    "Welche Speiseart suchst du?",
+    alle_kategorien_liste,
+    key="kat_select",
+)
+
+gewaehlte_unterkat = "Alle Hauptspeisen"
+if gewaehlte_kat == "Hauptspeisen":
+    gewaehlte_unterkat = st.selectbox(
+        "Welche Art von Hauptspeise?",
+        ["Alle Hauptspeisen", "Standard", "Exotisch"],
+        key="unterkat_select",
+    )
+
+# Dezenter einzeiliger Zutaten-Multiplikator: Label | − | Faktor | + | ↺ 1x
+m_label, m_minus, m_val, m_plus, m_reset, _ = st.columns(
+    [1.35, 0.7, 0.8, 0.7, 1.05, 1.4],
+    gap="small",
+    vertical_alignment="center",
+)
+with m_label:
+    st.markdown(
+        "<span style='font-size:0.9rem; opacity:0.85;'>Zutaten-Faktor:</span>",
+        unsafe_allow_html=True,
+    )
+with m_minus:
+    st.button(
+        "−",
+        on_click=faktor_aendern,
+        args=(-0.5,),
+        disabled=(st.session_state["faktor"] <= 0.5),
+        use_container_width=True,
+        key="btn_minus",
+        help="Faktor verringern (−0,5)",
+    )
+with m_val:
+    st.markdown(
+        f"<div style='text-align:center; font-size:0.95rem; font-weight:600; white-space:nowrap;'>{formatiere_faktor(st.session_state['faktor'])}</div>",
+        unsafe_allow_html=True,
+    )
+with m_plus:
+    st.button(
+        "+",
+        on_click=faktor_aendern,
+        args=(0.5,),
+        use_container_width=True,
+        key="btn_plus",
+        help="Faktor erhöhen (+0,5)",
+    )
+with m_reset:
+    st.button(
+        "↺ 1x",
+        on_click=faktor_reset,
+        disabled=(st.session_state["faktor"] == 1.0),
+        use_container_width=True,
+        key="btn_faktor_reset",
+        help="Faktor auf 1x zurücksetzen",
+    )
+
+faktor = st.session_state["faktor"]
+
+st.divider()
+
+# Umschalter für Suchmodus
+such_modus = st.radio(
+    "Wonach möchtest du suchen?",
+    ["🥕 Nach Zutaten", "📖 Nach Rezeptname"],
+    horizontal=True,
+    key="such_modus",
+)
+
+gesuchte_zutaten = []
+gesuchter_name = ""
+
+if such_modus == "🥕 Nach Zutaten":
+    if "name_input" in st.session_state:
+        st.session_state["name_input"] = ""
+
+    zutaten_input = st.text_input(
+        "Welche Zutaten hast du da? (Mit Komma trennen)",
+        placeholder="z.B. Frischkäse, Tomaten, Hackfleisch",
+        key="zutaten_input",
+    )
+    gesuchte_zutaten = [z.strip() for z in zutaten_input.split(",") if z.strip()]
+else:
+    if "zutaten_input" in st.session_state:
+        st.session_state["zutaten_input"] = ""
+
+    gesuchter_name = st.text_input(
+        "Wie heißt das Gericht oder welches Schlagwort suchst du?",
+        placeholder="z.B. Muffin, Curry, Auflauf",
+        key="name_input",
+    )
+
+# --- FILTERUNG & SORTIERUNG ---
+treffer = []
+for rezept in alle_rezepte:
+    if (
+        gewaehlte_kat != "Alle Kategorien"
+        and gewaehlte_kat.lower() != rezept["kategorie"].lower()
+    ):
+        continue
+
+    if (
+        gewaehlte_kat == "Hauptspeisen"
+        and gewaehlte_unterkat != "Alle Hauptspeisen"
+    ):
+        if (rezept["unterkategorie"] or "").lower() != gewaehlte_unterkat.lower():
+            continue
+
+    if such_modus == "🥕 Nach Zutaten":
+        gefundene_zuordnungen = []
+        alle_gefunden = True
+
+        for such_z in gesuchte_zutaten:
+            match = finde_zutat_match(such_z, rezept["zutaten"])
+            if match:
+                skaliert = skaliere_zutat(match, faktor)
+                gefundene_zuordnungen.append(f"**'{such_z}'** ➔ *{skaliert}*")
+            else:
+                alle_gefunden = False
+                break
+
+        if alle_gefunden:
+            treffer.append(
+                {"rezept": rezept, "erkannte_zutaten": gefundene_zuordnungen}
+            )
+    else:
+        if finde_rezeptname_match(gesuchter_name, rezept["name"]):
+            treffer.append({"rezept": rezept, "erkannte_zutaten": []})
+
+treffer.sort(key=sortier_schluessel)
+
+st.divider()
+st.subheader(f"Passende Gerichte ({len(treffer)})")
+
+if not treffer:
+    st.warning("Leider kein passendes Rezept gefunden.")
+else:
+    for eintrag in treffer:
+        r = eintrag["rezept"]
+        rid = r["id"]
+        kat_anzeige = (
+            f"{r['kategorie']} - {r['unterkategorie']}"
+            if r["unterkategorie"]
+            else r["kategorie"]
+        )
+        with st.expander(f"🍲 {r['name']}  |  ({kat_anzeige})"):
+            if eintrag["erkannte_zutaten"]:
+                st.info(
+                    "Erkannte Zutaten:\n\n"
+                    + "\n\n".join(eintrag["erkannte_zutaten"])
+                )
+
+            zutaten_titel = (
+                f"#### 🛒 Zutaten ({formatiere_faktor(faktor)}):"
+                if faktor != 1.0
+                else "#### 🛒 Zutaten:"
+            )
+            st.markdown(zutaten_titel)
+            for z in r["zutaten"]:
+                if z["ist_ueberschrift"]:
+                    st.markdown(f"**{z['text']}**")
+                else:
+                    st.write(f"• {skaliere_zutat(z['text'], faktor)}")
+
+            st.markdown("#### 👨‍🍳 Zubereitung:")
+            for schritt in r["zubereitung"]:
+                st.write(f"- {schritt}")
+
+            st.divider()
+            bereits_gewaehlt = rid in st.session_state["ausgewaehlte_rezepte"]
+            limit_erreicht = (
+                len(st.session_state["ausgewaehlte_rezepte"]) >= MAX_AUSWAHL
+            )
+
+            b_col, info_col = st.columns([1.4, 3.6], vertical_alignment="center")
+            with b_col:
+                st.button(
+                    "✓ Ausgewählt" if bereits_gewaehlt else "+ Auswählen",
+                    key=f"add_btn_{rid}",
+                    on_click=rezept_hinzufuegen,
+                    args=(rid,),
+                    disabled=(bereits_gewaehlt or limit_erreicht),
+                    use_container_width=True,
+                    help=(
+                        f"Maximal {MAX_AUSWAHL} Gerichte möglich"
+                        if (limit_erreicht and not bereits_gewaehlt)
+                        else "Dieses Gericht unten auf der Seite auswählen"
+                    ),
+                )
+            with info_col:
+                if bereits_gewaehlt:
+                    st.caption("Unten auf der Seite ausgewählt.")
+                elif limit_erreicht:
+                    st.caption(
+                        f"Maximum erreicht ({MAX_AUSWAHL}/{MAX_AUSWAHL} Gerichte ausgewählt)."
+                    )
+
+# --- AUSGEWÄHLTE GERICHTE (UNTEN AUF DER SEITE) ---
+ausgewaehlte_ids = st.session_state["ausgewaehlte_rezepte"]
+if ausgewaehlte_ids:
+    st.divider()
+    st.subheader(
+        f"🍽️ Ausgewählte Gerichte ({len(ausgewaehlte_ids)}/{MAX_AUSWAHL})"
+    )
+
+    if len(ausgewaehlte_ids) >= 2:
+        st.button(
+            "🗑️ Clear – Alle ausgewählten Gerichte entfernen",
+            on_click=auswahl_leeren,
+            key="btn_clear_auswahl",
+        )
+
+    for rid in ausgewaehlte_ids:
+        r = rezepte_nach_id[rid]
+        kat_anzeige = (
+            f"{r['kategorie']} - {r['unterkategorie']}"
+            if r["unterkategorie"]
+            else r["kategorie"]
+        )
+        with st.container(border=True):
+            h_titel, h_entf = st.columns([5, 1], vertical_alignment="center")
+            with h_titel:
+                st.markdown(f"#### 🍲 {r['name']}  \n*{kat_anzeige}*")
+            with h_entf:
+                st.button(
+                    "−",
+                    key=f"rem_btn_{rid}",
+                    on_click=rezept_entfernen,
+                    args=(rid,),
+                    help="Auswahl aufheben",
+                    use_container_width=True,
+                )
+
+            zutaten_titel = (
+                f"**Zutaten ({formatiere_faktor(faktor)}):**"
+                if faktor != 1.0
+                else "**Zutaten:**"
+            )
+            st.markdown(zutaten_titel)
+
+            for idx, z in enumerate(r["zutaten"]):
+                if z["ist_ueberschrift"]:
+                    st.markdown(f"**{z['text']}**")
+                else:
+                    cb_key = f"chk::{rid}::{idx}"
+                    zutat_text = skaliere_zutat(z["text"], faktor)
+                    st.checkbox(zutat_text, key=cb_key)
+
+            if r["zubereitung"]:
+                with st.expander("👨‍🍳 Zubereitung anzeigen"):
+                    for schritt in r["zubereitung"]:
+                        st.write(f"- {schritt}")
+
+    # --- GEMEINSAME EINKAUFSLISTE ---
+    st.divider()
+    einkauf_titel = (
+        f"🛒 Gemeinsame Einkaufsliste ({formatiere_faktor(faktor)})"
+        if faktor != 1.0
+        else "🛒 Gemeinsame Einkaufsliste"
+    )
+    st.subheader(einkauf_titel)
+
+    abgehakte_ausblenden = st.checkbox(
+        "Bereits in den Rezepten abgehakte Zutaten ausblenden",
+        value=True,
+        key="shop_hide_checked",
+    )
+
+    einkaufsliste = erstelle_einkaufsliste(
+        ausgewaehlte_ids,
+        rezepte_nach_id,
+        faktor,
+        abgehakte_ausblenden=abgehakte_ausblenden,
+    )
+
+    if not einkaufsliste:
+        st.success(
+            "Alle Zutaten sind bereits abgehakt – du hast schon alles da!"
+        )
+    else:
+        with st.container(border=True):
+            kopier_zeilen = []
+            for item in einkaufsliste:
+                anzeige = formatiere_einkaufs_zeile(
+                    item, mit_rezept_anzahl=True
+                )
+                st.checkbox(anzeige, key=f"shop_chk::{item['key']}")
+                kopier_zeilen.append(
+                    f"- {formatiere_einkaufs_zeile(item, mit_rezept_anzahl=False)}"
+                )
+
+        with st.expander("📋 Als Text zum Kopieren anzeigen"):
+            st.code("\n".join(kopier_zeilen), language=None)
